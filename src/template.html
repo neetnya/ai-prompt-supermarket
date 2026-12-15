@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 绘画提示词超市</title>
+<!--
+  ════════════════════════════════════════════════════════════
+  AI 绘画提示词超市（TypeScript 重构版）
+  由 `npm run build`（tools/build.ts + esbuild + tag.sqlite）构建为单文件离线 HTML。
+  ════════════════════════════════════════════════════════════
+-->
+<style>
+/*__STYLE_CSS__*/
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="head">
+    <div class="head-left">
+      <h1>AI 绘画提示词超市</h1>
+      <span class="meta" id="meta"></span>
+    </div>
+    <div class="search">
+      <input id="search" type="text" placeholder="🔍 全局搜索全量标签（中文 / 英文，支持 ↑↓ 选择、Enter 加入）" autocomplete="off">
+      <div class="results" id="searchRes" role="listbox" aria-label="搜索结果"></div>
+    </div>
+    <div class="head-right">
+      <button class="btn ghost" id="outputLangBtn" title="只切换输出格式，保留标签、顺序、正负和权重">输出语言：English</button>
+      <button class="btn primary" id="openLibBtn" title="打开标签库（分类浏览）">选择标签</button>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <div class="col">
+      <div class="obox">
+        <label>正面提示词 <span class="cnt" id="posCnt">0</span>
+          <span class="acts">
+            <button class="mini danger" id="clearPosUnmatchedBtn" title="清理正面区未识别到数据库的原文标签">清未识别</button>
+            <button class="mini" id="copyPosBtn" title="复制正面提示词">复制</button>
+          </span>
+        </label>
+        <textarea id="posOut" class="pos" placeholder="点击标签自动生成；也可直接粘贴已有提示词，自动识别成胶囊（匹配数据库显示中文，未匹配保留原文）…"></textarea>
+      </div>
+      <div class="obox">
+        <label>负面提示词 <span class="cnt" id="negCnt">0</span>
+          <span class="acts">
+            <button class="mini danger" id="clearNegUnmatchedBtn" title="清理负面区未识别到数据库的原文标签">清未识别</button>
+            <button class="mini" id="copyNegBtn" title="复制负面提示词">复制</button>
+          </span>
+        </label>
+        <textarea id="negOut" class="neg" placeholder="负面词分类的标签或手动翻转到负面的标签会进这里；同样支持粘贴识别…"></textarea>
+      </div>
+    </div>
+    <div class="col">
+      <div class="chipbox">
+        <label>正面标签 <span class="cnt" id="posChipCnt">0</span>
+          <button class="mini" id="openPosSorterBtn" title="分组整理标签顺序（按分类 / 手动归类）">排序整理</button>
+          <button class="mini" id="resetPosWeightsBtn" title="一键将正面区所有标签的权重重置为默认（1）">重置权重</button>
+          <span class="tip">拖动排序 · 右键设权重</span>
+        </label>
+        <div class="chips" id="posChips"></div>
+      </div>
+      <div class="chipbox">
+        <label>负面标签 <span class="cnt" id="negChipCnt">0</span>
+          <button class="mini" id="openNegSorterBtn" title="分组整理标签顺序（按分类 / 手动归类）">排序整理</button>
+          <button class="mini" id="resetNegWeightsBtn" title="一键将负面区所有标签的权重重置为默认（1）">重置权重</button>
+          <span class="tip">± 可翻回正面</span>
+        </label>
+        <div class="chips" id="negChips"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="mask" id="libMask">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="标签库">
+    <div class="m-head">
+      <span class="t">标签库</span>
+      <span class="sel" id="libCount"></span>
+      <span class="hint">点击标签加入提示词，再次点击取消</span>
+      <button class="x" id="closeLibBtn" title="关闭（Esc）">×</button>
+    </div>
+    <div class="pills-row">
+      <div class="pills-fixed" id="allPill"></div>
+      <div class="pills-scroll" id="pills"></div>
+    </div>
+    <div class="subs-row" id="subsRow"></div>
+    <div class="tagpanel" id="tagpanel"></div>
+  </div>
+</div>
+
+<div class="mask sorter-mask" id="sorterMask">
+  <div class="modal sorter" role="dialog" aria-modal="true" aria-label="排序整理">
+    <div class="m-head">
+      <span class="t">排序整理</span>
+      <span class="sel" id="sorterSide"></span>
+      <span class="hint">拖动胶囊归类；组标题可改名；双击胶囊改文本；右键设权重；× 删除标签（应用后生效）</span>
+      <button class="x" id="closeSorterBtn" title="关闭（Esc）">×</button>
+    </div>
+    <div class="sorter-tools">
+      <button class="btn ghost" id="sorterAutoGroupBtn" title="按筛选窗口的分类顺序自动分组，未识别的进入未分组">一键按分类排序</button>
+      <button class="btn ghost" id="sorterAddGroupBtn" title="新建一个空分组，放到未分组之前">＋ 新建分组</button>
+      <button class="btn ghost" id="sorterMergeGroupsBtn" title="把所有分组按当前顺序合并回未分组">合并为一组</button>
+      <button class="btn ghost" id="sorterResetWeightsBtn" title="将当前弹窗内所有标签的权重重置为默认（1）">重置权重</button>
+      <button class="btn ghost" id="sorterUndo" title="撤销上一次操作（含拖拽、改名、分组、编辑、重置权重）" disabled>↶ 撤销</button>
+      <span class="sorter-stat" id="sorterStat"></span>
+    </div>
+    <div class="sorter-body" id="sorterBody"></div>
+    <div class="sorter-foot">
+      <div class="sorter-preview-wrap">
+        <span class="sorter-preview-label">实时预览（应用后立即写回提示词）</span>
+        <div class="sorter-preview" id="sorterPreview"></div>
+      </div>
+      <div class="sorter-actions">
+        <button class="btn ghost" id="cancelSorterBtn">取消</button>
+        <button class="btn primary" id="applySorterBtn">应用排序</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+/*__RAW_TAGS_DATA__*/
+</script>
+<script>
+/*__APP_BUNDLE__*/
+</script>
+</body>
+</html>
