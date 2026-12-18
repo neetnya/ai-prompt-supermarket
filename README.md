@@ -1,6 +1,6 @@
 # AI 绘画提示词超市
 
-**不包含** `tag.sqlite` (来自https://github.com/ffdkj/ffdkj-Danbooru\_Tag-Chinese-English-Translation-Table) 数据库文件。构建前请将 `tag.sqlite` 放置在项目根目录：
+**不包含** `tag.sqlite` (来自https://github.com/ffdkj/ffdkj-Danbooru_Tag-Chinese-English-Translation-Table) 数据库文件。构建前请将 `tag.sqlite` 放置在项目根目录：
 
 ```sh
 npm install

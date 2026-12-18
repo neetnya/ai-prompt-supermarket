@@ -13,9 +13,32 @@ interface SorterSession {
   groups: SorterGroup[];
   history: SorterSnapshot[];
   drag: HTMLSpanElement | null;
-  dragPreSnapshot: SorterSnapshot | null;
-  dragPreSig: string;
 }
+
+interface PendingDrag {
+  chip: HTMLSpanElement;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+interface ActiveDrag {
+  chip: HTMLSpanElement;
+  ghost: HTMLSpanElement;
+  pointerId: number;
+  offsetX: number;
+  offsetY: number;
+  clientX: number;
+  clientY: number;
+  preSnapshot: SorterSnapshot;
+  preSig: string;
+}
+
+const DRAG_THRESHOLD_PX = 5;
+const AUTO_SCROLL_EDGE_PX = 64;
+const AUTO_SCROLL_MAX_SPEED = 780;
 
 export class SorterModal {
   private readonly catalog: TagCatalog;
@@ -34,6 +57,11 @@ export class SorterModal {
   private seq = 0;
   private renamePreSnapshot: SorterSnapshot | null = null;
   private renamePreValue = '';
+  private pendingDrag: PendingDrag | null = null;
+  private activeDrag: ActiveDrag | null = null;
+  private autoScrollRaf: number | null = null;
+  private autoScrollLastTime = 0;
+  private dragOverLane: HTMLElement | null = null;
 
   constructor(catalog: TagCatalog, store: PromptStore, toast: ToastController, weightPopover: WeightPopover) {
     this.catalog = catalog;
@@ -130,6 +158,7 @@ export class SorterModal {
   }
 
   open(side: Side): void {
+    this.cleanupDrag();
     const items = new Map<string, PromptEntry>();
     for (const entry of this.store.getEntries(side)) {
       items.set(entry.key, { ...entry });
@@ -139,9 +168,7 @@ export class SorterModal {
       items,
       groups: [{ id: 'unassigned', name: '未分组', fixed: true, keys: [...items.keys()] }],
       history: [],
-      drag: null,
-      dragPreSnapshot: null,
-      dragPreSig: ''
+      drag: null
     };
     this.mask.classList.add('open');
     this.body.scrollTop = 0;
@@ -149,6 +176,7 @@ export class SorterModal {
   }
 
   close(): void {
+    this.cleanupDrag();
     this.weightPopover.close();
     this.mask.classList.remove('open');
     this.session = null;
@@ -174,7 +202,7 @@ export class SorterModal {
                 : '';
             const title = isRaw ? '未识别，保留原文；双击改文本，右键设权重' : '双击改文本，右键设权重';
             return (
-              `<span class="s-chip ${item.side}${isRaw ? ' raw' : ''}" draggable="true" data-key="${escHtml(k)}" title="${title}">` +
+              `<span class="s-chip ${item.side}${isRaw ? ' raw' : ''}" data-key="${escHtml(k)}" title="${title}">` +
               `<span class="s-zh">${escHtml(zh)}</span>` +
               (showEn ? `<span class="s-en">${escHtml(en)}</span>` : '') +
               `${wBadge}` +
@@ -364,6 +392,7 @@ export class SorterModal {
         : container.lastElementChild === chip;
       if (unchanged) return;
     }
+    const prevContainer = chip.parentElement;
     const allChips = [...this.body.querySelectorAll<HTMLSpanElement>('.s-chip')].filter(x => x !== chip);
     const rects = new Map<HTMLElement, DOMRect>();
     allChips.forEach(x => rects.set(x, x.getBoundingClientRect()));
@@ -374,8 +403,20 @@ export class SorterModal {
     } else {
       container.appendChild(chip);
     }
+    if (prevContainer && prevContainer !== container) {
+      this.updateLaneCount(prevContainer);
+      this.updateLaneCount(container);
+    }
     runFlipAnimation(allChips, rects, this.body, '.15s');
     this.updateMeta();
+  }
+
+  private updateLaneCount(laneChips: HTMLElement): void {
+    const lane = laneChips.closest<HTMLElement>('.s-lane');
+    const countEl = lane?.querySelector<HTMLElement>('.s-count');
+    if (countEl) {
+      countEl.textContent = String(laneChips.querySelectorAll('.s-chip').length);
+    }
   }
 
   private apply(): void {
@@ -403,7 +444,6 @@ export class SorterModal {
 
     const oldVal = item.kind === 'raw' ? item.text : item.en;
     chip.classList.add('editing');
-    chip.draggable = false;
     chip.innerHTML = '';
 
     const inp = document.createElement('input');
@@ -569,72 +609,263 @@ export class SorterModal {
       }
     });
 
-    this.body.addEventListener('dragstart', e => {
-      if (!this.session || !(e.target instanceof Element)) return;
-      if (e.target.closest('.s-chip-btn,.s-edit-input')) {
-        e.preventDefault();
+    this.body.addEventListener('pointerdown', e => {
+      if (!this.session || e.button !== 0 || !(e.target instanceof Element)) return;
+      if (e.target.closest('.s-chip-btn,.s-edit-input')) return;
+      const chip = e.target.closest<HTMLSpanElement>('.s-chip');
+      if (!chip || chip.classList.contains('editing')) return;
+      this.cleanupDrag();
+      const rect = chip.getBoundingClientRect();
+      this.pendingDrag = {
+        chip,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        offsetX: e.clientX - rect.left,
+        offsetY: e.clientY - rect.top
+      };
+      window.addEventListener('pointermove', this.onWindowPointerMove);
+      window.addEventListener('pointerup', this.onWindowPointerUp);
+      window.addEventListener('pointercancel', this.onWindowPointerCancel);
+      window.addEventListener('blur', this.onWindowBlur);
+    });
+
+    this.body.addEventListener('scroll', () => {
+      if (!this.activeDrag) return;
+      this.updateDragTarget(this.activeDrag.clientX, this.activeDrag.clientY);
+    });
+  }
+
+  private readonly onWindowPointerMove = (e: PointerEvent): void => {
+    if (this.pendingDrag && e.pointerId === this.pendingDrag.pointerId) {
+      if (Math.hypot(e.clientX - this.pendingDrag.startX, e.clientY - this.pendingDrag.startY) < DRAG_THRESHOLD_PX) {
         return;
       }
-      const chip = e.target.closest<HTMLSpanElement>('.s-chip');
-      if (!chip) return;
-      this.session.drag = chip;
-      this.session.dragPreSnapshot = this.takeSnapshot();
-      this.session.dragPreSig = this.layoutSignature();
-      chip.classList.add('dragging');
-      if (e.dataTransfer) {
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', chip.dataset.key ?? '');
-      }
-    });
+      const pending = this.pendingDrag;
+      this.pendingDrag = null;
+      this.startDrag(pending, e.clientX, e.clientY);
+      return;
+    }
+    if (!this.activeDrag || e.pointerId !== this.activeDrag.pointerId) return;
+    this.activeDrag.clientX = e.clientX;
+    this.activeDrag.clientY = e.clientY;
+    this.positionGhost(this.activeDrag);
+    this.updateDragTarget(e.clientX, e.clientY);
+  };
 
-    // 修复：拖拽结束后若分组或顺序发生实际变化，推入撤销栈
-    this.body.addEventListener('dragend', e => {
-      if (!this.session) return;
-      const chip = e.target instanceof Element ? e.target.closest<HTMLElement>('.s-chip') : null;
-      if (chip) chip.classList.remove('dragging');
-      const preSnap = this.session.dragPreSnapshot;
-      const preSig = this.session.dragPreSig;
+  private readonly onWindowPointerUp = (e: PointerEvent): void => {
+    if (this.pendingDrag && e.pointerId === this.pendingDrag.pointerId) {
+      this.cleanupDrag();
+      return;
+    }
+    if (this.activeDrag && e.pointerId === this.activeDrag.pointerId) {
+      this.finishDrag(true);
+    }
+  };
+
+  private readonly onWindowPointerCancel = (e: PointerEvent): void => {
+    if (
+      (this.pendingDrag && e.pointerId === this.pendingDrag.pointerId) ||
+      (this.activeDrag && e.pointerId === this.activeDrag.pointerId)
+    ) {
+      this.finishDrag(false);
+    }
+  };
+
+  private readonly onWindowBlur = (): void => {
+    if (this.activeDrag) this.finishDrag(true);
+    else if (this.pendingDrag) this.cleanupDrag();
+  };
+
+  private readonly onDragKeyDown = (e: KeyboardEvent): void => {
+    if (e.key !== 'Escape' || !this.activeDrag) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    this.finishDrag(false);
+  };
+
+  // 拖拽时若指针移到顶部工具栏或底部预览区外侧，滚轮依然顺畅滚动分组列表
+  private readonly onMaskWheelDuringDrag = (e: WheelEvent): void => {
+    if (!this.activeDrag || !(e.target instanceof Element)) return;
+    if (e.target.closest('.sorter-body,.sorter-preview')) return;
+    e.preventDefault();
+    this.body.scrollTop += e.deltaY;
+  };
+
+  private startDrag(pending: PendingDrag, clientX: number, clientY: number): void {
+    const s = this.session;
+    if (!s || !pending.chip.isConnected) {
+      this.cleanupDrag();
+      return;
+    }
+    this.weightPopover.close();
+    window.getSelection()?.removeAllRanges();
+    const preSnapshot = this.takeSnapshot();
+    const preSig = this.layoutSignature();
+
+    const ghost = pending.chip.cloneNode(true) as HTMLSpanElement;
+    ghost.classList.remove('dragging');
+    ghost.classList.add('s-chip-ghost');
+    ghost.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(ghost);
+
+    pending.chip.classList.add('dragging');
+    this.mask.classList.add('is-dragging');
+    s.drag = pending.chip;
+
+    this.activeDrag = {
+      chip: pending.chip,
+      ghost,
+      pointerId: pending.pointerId,
+      offsetX: pending.offsetX,
+      offsetY: pending.offsetY,
+      clientX,
+      clientY,
+      preSnapshot,
+      preSig
+    };
+
+    this.setDragOverLane(pending.chip.closest<HTMLElement>('.s-lane'));
+    this.positionGhost(this.activeDrag);
+    this.updateDragTarget(clientX, clientY);
+
+    window.addEventListener('keydown', this.onDragKeyDown, true);
+    this.mask.addEventListener('wheel', this.onMaskWheelDuringDrag, { passive: false });
+    this.autoScrollLastTime = performance.now();
+    this.autoScrollRaf = window.requestAnimationFrame(this.stepAutoScroll);
+  }
+
+  private positionGhost(drag: ActiveDrag): void {
+    const x = drag.clientX - drag.offsetX;
+    const y = drag.clientY - drag.offsetY;
+    drag.ghost.style.transform = `translate3d(${x}px,${y}px,0)`;
+  }
+
+  private setDragOverLane(lane: HTMLElement | null): void {
+    if (this.dragOverLane === lane) return;
+    if (this.dragOverLane) this.dragOverLane.classList.remove('drag-over');
+    this.dragOverLane = lane;
+    if (lane) lane.classList.add('drag-over');
+  }
+
+  private readonly stepAutoScroll = (now: number): void => {
+    if (!this.activeDrag) {
+      this.autoScrollRaf = null;
+      return;
+    }
+    const dt = Math.min(0.05, Math.max(0, (now - this.autoScrollLastTime) / 1000));
+    this.autoScrollLastTime = now;
+
+    const rect = this.body.getBoundingClientRect();
+    const { clientX, clientY } = this.activeDrag;
+    let vy = 0;
+
+    if (clientX >= rect.left - 80 && clientX <= rect.right + 80) {
+      if (clientY < rect.top + AUTO_SCROLL_EDGE_PX) {
+        const raw = (rect.top + AUTO_SCROLL_EDGE_PX - clientY) / AUTO_SCROLL_EDGE_PX;
+        const clamped = Math.min(1.5, raw);
+        const eased = 0.15 + 0.85 * Math.min(1, clamped) ** 2;
+        const boost = clamped > 1 ? 1 + (clamped - 1) * 0.7 : 1;
+        vy = -AUTO_SCROLL_MAX_SPEED * eased * boost;
+      } else if (clientY > rect.bottom - AUTO_SCROLL_EDGE_PX) {
+        const raw = (clientY - (rect.bottom - AUTO_SCROLL_EDGE_PX)) / AUTO_SCROLL_EDGE_PX;
+        const clamped = Math.min(1.5, raw);
+        const eased = 0.15 + 0.85 * Math.min(1, clamped) ** 2;
+        const boost = clamped > 1 ? 1 + (clamped - 1) * 0.7 : 1;
+        vy = AUTO_SCROLL_MAX_SPEED * eased * boost;
+      }
+    }
+
+    if (vy !== 0) {
+      const prev = this.body.scrollTop;
+      this.body.scrollTop = prev + vy * dt;
+      if (this.body.scrollTop !== prev) {
+        this.updateDragTarget(clientX, clientY);
+      }
+    }
+
+    this.autoScrollRaf = window.requestAnimationFrame(this.stepAutoScroll);
+  };
+
+  private updateDragTarget(clientX: number, clientY: number): void {
+    const drag = this.activeDrag;
+    if (!this.session || !drag) return;
+    const hit = document.elementFromPoint(clientX, clientY);
+    if (!hit) return;
+    if (hit === drag.chip || drag.chip.contains(hit)) return;
+
+    const laneChips = hit.closest<HTMLElement>('.s-lane-chips');
+    if (!laneChips || !this.body.contains(laneChips)) return;
+
+    this.setDragOverLane(laneChips.closest<HTMLElement>('.s-lane'));
+    const over = hit.closest<HTMLSpanElement>('.s-chip');
+    if (over && over !== drag.chip && over.parentElement) {
+      const r = over.getBoundingClientRect();
+      const sameRow = clientY >= r.top && clientY <= r.bottom;
+      const before = sameRow ? clientX < r.left + r.width / 2 : clientY < r.top + r.height / 2;
+      this.moveChip(drag.chip, over.parentElement, over, before);
+    } else if (!over) {
+      const chips = [...laneChips.querySelectorAll<HTMLSpanElement>('.s-chip')].filter(x => x !== drag.chip);
+      const last = chips[chips.length - 1];
+      if (!last) {
+        this.moveChip(drag.chip, laneChips, null, false);
+        return;
+      }
+      const r = last.getBoundingClientRect();
+      if (clientY > r.bottom || (clientY >= r.top && clientX > r.right)) {
+        this.moveChip(drag.chip, laneChips, null, false);
+      }
+    }
+  }
+
+  private finishDrag(commit: boolean): void {
+    const drag = this.activeDrag;
+    const s = this.session;
+    this.cleanupDrag();
+    if (!drag || !s) return;
+
+    // 防止松手落在按钮上时误触 click
+    const suppressClick = (ev: MouseEvent): void => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    };
+    window.addEventListener('click', suppressClick, true);
+    window.setTimeout(() => window.removeEventListener('click', suppressClick, true), 0);
+
+    if (commit) {
       this.syncFromDom();
-      const postSig = this.layoutSignature();
-      if (preSnap && postSig !== preSig) {
-        this.pushSnapshot(preSnap);
+      if (this.layoutSignature() !== drag.preSig) {
+        this.pushSnapshot(drag.preSnapshot);
       }
+    } else {
+      s.groups = drag.preSnapshot.groups;
+      s.items = drag.preSnapshot.items;
+    }
+    this.render();
+  }
+
+  private cleanupDrag(): void {
+    this.pendingDrag = null;
+    if (this.autoScrollRaf !== null) {
+      window.cancelAnimationFrame(this.autoScrollRaf);
+      this.autoScrollRaf = null;
+    }
+    window.removeEventListener('pointermove', this.onWindowPointerMove);
+    window.removeEventListener('pointerup', this.onWindowPointerUp);
+    window.removeEventListener('pointercancel', this.onWindowPointerCancel);
+    window.removeEventListener('blur', this.onWindowBlur);
+    window.removeEventListener('keydown', this.onDragKeyDown, true);
+    this.mask.removeEventListener('wheel', this.onMaskWheelDuringDrag);
+
+    if (this.activeDrag) {
+      this.activeDrag.chip.classList.remove('dragging');
+      this.activeDrag.ghost.remove();
+      this.activeDrag = null;
+    }
+    this.setDragOverLane(null);
+    this.mask.classList.remove('is-dragging');
+    if (this.session) {
       this.session.drag = null;
-      this.session.dragPreSnapshot = null;
-      this.session.dragPreSig = '';
-      this.render();
-    });
-
-    this.body.addEventListener('dragover', e => {
-      if (!this.session || !this.session.drag || !(e.target instanceof Element)) return;
-      const laneChips = e.target.closest<HTMLElement>('.s-lane-chips');
-      if (!laneChips) return;
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-      const over = e.target.closest<HTMLSpanElement>('.s-chip');
-      if (over && over !== this.session.drag && over.parentElement) {
-        const r = over.getBoundingClientRect();
-        const sameRow = e.clientY >= r.top && e.clientY <= r.bottom;
-        const before = sameRow ? e.clientX < r.left + r.width / 2 : e.clientY < r.top + r.height / 2;
-        this.moveChip(this.session.drag, over.parentElement, over, before);
-      } else if (!over) {
-        const chips = [...laneChips.querySelectorAll<HTMLSpanElement>('.s-chip')].filter(
-          x => x !== this.session!.drag
-        );
-        const last = chips[chips.length - 1];
-        if (!last) {
-          this.moveChip(this.session.drag, laneChips, null, false);
-          return;
-        }
-        const r = last.getBoundingClientRect();
-        if (e.clientY > r.bottom || (e.clientY >= r.top && e.clientX > r.right)) {
-          this.moveChip(this.session.drag, laneChips, null, false);
-        }
-      }
-    });
-
-    this.body.addEventListener('drop', e => {
-      if (this.session?.drag) e.preventDefault();
-    });
+    }
   }
 }

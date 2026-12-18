@@ -159,7 +159,8 @@
   .sorter-tools .btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
   .sorter-tools .sorter-stat{margin-left:auto;font-size:12px;color:var(--text2);white-space:nowrap}
   .sorter-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px;padding:12px 14px;background:var(--bg)}
-  .s-lane{flex:none;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:8px 10px 10px}
+  .s-lane{flex:none;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:8px 10px 10px;transition:border-color .12s}
+  .s-lane.drag-over{border-color:rgba(79,142,247,.65)}
   .s-lane-head{display:flex;align-items:center;gap:8px;margin-bottom:7px}
   .s-lane-head .s-lane-name{width:150px;min-width:0;background:transparent;border:1px solid transparent;border-radius:6px;color:var(--text);font-size:13px;font-weight:600;padding:2px 6px;outline:none}
   .s-lane-head .s-lane-name:hover{border-color:var(--border)}
@@ -173,11 +174,13 @@
   .s-lane-btn.danger:hover{background:var(--neg-soft);border-color:var(--neg);color:var(--neg)}
   .s-lane-chips{display:flex;flex-wrap:wrap;align-content:flex-start;gap:6px;min-height:46px;padding:7px 8px;border:1px dashed var(--border);border-radius:8px;background:var(--card2)}
   .s-empty{font-size:12px;color:var(--text2);opacity:.65;line-height:30px;padding:0 4px;pointer-events:none}
-  .s-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:3px 9px;font-size:12.5px;line-height:1.5;cursor:grab;user-select:none}
+  .s-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:3px 9px;font-size:12.5px;line-height:1.5;cursor:grab;user-select:none;touch-action:none}
   .s-chip:active{cursor:grabbing}
   .s-chip.pos{border-color:rgba(45,212,191,.55)}
   .s-chip.neg{border-color:rgba(248,113,113,.55)}
-  .s-chip.dragging{opacity:.5;border-style:dashed;box-shadow:0 6px 16px rgba(0,0,0,.4)}
+  .s-chip.dragging{opacity:.32;border-style:dashed;box-shadow:none}
+  .s-chip-ghost{position:fixed;top:0;left:0;z-index:260;pointer-events:none;margin:0;opacity:.94;box-shadow:0 10px 26px rgba(0,0,0,.55);cursor:grabbing;will-change:transform}
+  .mask.sorter-mask.is-dragging,.mask.sorter-mask.is-dragging *{cursor:grabbing!important;user-select:none!important}
   .s-chip .s-zh{color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .s-chip .s-en{color:var(--text2);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .s-chip.raw{border-style:dashed;border-color:var(--accent)}
